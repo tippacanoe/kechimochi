@@ -53,5 +53,9 @@ walkdir = "2.5.0"
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 
+# Tracked App Time: JNI entry points for the Android background usage worker.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61.3", features = ["Win32_UI_Shell", "Win32_Foundation"] }

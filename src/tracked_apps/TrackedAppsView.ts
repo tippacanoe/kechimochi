@@ -27,10 +27,12 @@ import {
     getTrackedAppTotalMinutes,
     refreshTrackedAppUsage,
     openUsageAccessSettings,
+    listInstalledApps,
     exportTrackedAppUsageCsv,
     importTrackedAppUsageCsv,
 } from '../api';
-import type { TrackedApp, UsageEntry, AppDailyTotal, UsagePlatform } from '../types';
+import { pickInstalledApp, type AppPickerChoice } from './app_picker';
+import type { TrackedApp, UsageEntry, AppDailyTotal, UsagePlatform, InstalledApp } from '../types';
 
 interface TrackedAppsState {
     date: string;
@@ -91,6 +93,12 @@ export class TrackedAppsView extends Component<TrackedAppsState> {
     async loadData(): Promise<void> {
         await this.loadDisplay();
         this.maybeCollect();
+    }
+
+    /** Re-read stored data without collecting (e.g. after a background poll). */
+    async reloadDisplay(): Promise<void> {
+        if (this.state.expandedUid) await this.refreshExpandedEntries();
+        await this.loadDisplay();
     }
 
     private async loadDisplay(): Promise<void> {
@@ -243,7 +251,7 @@ export class TrackedAppsView extends Component<TrackedAppsState> {
                     <button class="btn btn-secondary btn-sm" data-action="rename" data-id="${app.id}">Rename</button>
                     ${
                         this.state.autoAvailable
-                            ? html`<button class="btn btn-secondary btn-sm" data-action="package" data-id="${app.id}">Android ID</button>`
+                            ? html`<button class="btn btn-secondary btn-sm" data-action="package" data-id="${app.id}">Android app</button>`
                             : null
                     }
                     <button class="btn btn-danger btn-sm" data-action="archive" data-id="${app.id}">Archive</button>
@@ -390,21 +398,36 @@ export class TrackedAppsView extends Component<TrackedAppsState> {
     }
 
     private async handleAddApp(): Promise<void> {
+        // Where automatic collection exists (Android), pick the app from the
+        // ones installed so the collector picks it up; "None" = manual-only.
+        if (this.state.autoAvailable) {
+            await this.handleAddInstalledApp();
+            return;
+        }
         const name = await customPrompt('Add tracked app', '', 'Name this app (e.g. Windows Anki).');
         if (name === null) return;
         const trimmed = name.trim();
         if (!trimmed) return;
-        // Where automatic collection exists (Android), optionally link the app
-        // to its package so the collector picks it up; blank = manual-only.
-        let packageName: string | null = null;
-        if (this.state.autoAvailable) {
-            const picked = await this.promptPackageName('');
-            if (picked === undefined) return;
-            packageName = picked;
-        }
+        await this.createApp(trimmed, null);
+    }
+
+    private async handleAddInstalledApp(): Promise<void> {
+        const picked = await pickInstalledApp({
+            title: 'Add tracked app',
+            confirmText: 'Add',
+            apps: await this.untrackedInstalledApps(),
+            askName: true,
+        });
+        if (!picked?.displayName) return;
+        const packageName = await this.resolvePackageChoice(picked.choice, '');
+        if (packageName === undefined) return;
+        await this.createApp(picked.displayName, packageName);
+    }
+
+    private async createApp(displayName: string, packageName: string | null): Promise<void> {
         try {
             await addTrackedApp({
-                display_name: trimmed,
+                display_name: displayName,
                 android_package_name: packageName,
                 auto_tracking_enabled: packageName !== null,
                 manual_entry_enabled: true,
@@ -422,19 +445,56 @@ export class TrackedAppsView extends Component<TrackedAppsState> {
         const app = this.state.apps.find(candidate => candidate.id === id);
         if (!app) return;
         const current = app.android_package_name ?? '';
-        const picked = await this.promptPackageName(current, id);
-        if (picked === undefined || (picked ?? '') === current) return;
+        const picked = await pickInstalledApp({
+            title: `Android app for "${app.display_name}"`,
+            confirmText: 'Save',
+            apps: await this.untrackedInstalledApps(id),
+            selectedPackage: app.android_package_name ?? null,
+        });
+        if (!picked) return;
+        const packageName = await this.resolvePackageChoice(picked.choice, current, id);
+        if (packageName === undefined || (packageName ?? '') === current) return;
         try {
             await updateTrackedApp({
                 ...app,
-                android_package_name: picked,
-                auto_tracking_enabled: picked !== null,
+                android_package_name: packageName,
+                auto_tracking_enabled: packageName !== null,
             });
             this.notifyDataChanged();
             await this.loadData();
         } catch (error) {
             await customAlert('Could not update app', String(error));
         }
+    }
+
+    /** Installed apps not already linked to a tracked app (other than `excludeId`). */
+    private async untrackedInstalledApps(excludeId?: number): Promise<InstalledApp[]> {
+        let installed: InstalledApp[];
+        try {
+            installed = await listInstalledApps();
+        } catch (error) {
+            // Still usable: "Other" lets the user type the package ID.
+            Logger.warn('[tracked-apps] Could not list installed apps', error);
+            return [];
+        }
+        const taken = new Set(
+            this.state.apps
+                .filter(app => app.id !== excludeId && app.android_package_name)
+                .map(app => app.android_package_name),
+        );
+        return installed.filter(app => !taken.has(app.packageName));
+    }
+
+    /** Turn a picker choice into a package name (`null` = manual-only), or
+     *  `undefined` when the typed-ID fallback was cancelled or rejected. */
+    private async resolvePackageChoice(
+        choice: AppPickerChoice,
+        current: string,
+        excludeId?: number,
+    ): Promise<string | null | undefined> {
+        if (choice.kind === 'none') return null;
+        if (choice.kind === 'package') return choice.packageName;
+        return this.promptPackageName(current, excludeId);
     }
 
     /** Ask for an Android package ID. Resolves to the validated ID, `null` for

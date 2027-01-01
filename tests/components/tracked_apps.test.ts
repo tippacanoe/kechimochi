@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TrackedAppsView, formatMinutes } from '../../src/tracked_apps/TrackedAppsView';
 import * as api from '../../src/api';
 import * as modal from '../../src/modal_base';
+import * as picker from '../../src/tracked_apps/app_picker';
 import type { TrackedApp, AppDailyTotal } from '../../src/types';
 
 vi.mock('../../src/api', () => ({
@@ -19,6 +20,7 @@ vi.mock('../../src/api', () => ({
     refreshTrackedAppUsage: vi.fn(() =>
         Promise.resolve({ available: false, permissionGranted: true, updatedEntries: 0 })),
     openUsageAccessSettings: vi.fn(() => Promise.resolve()),
+    listInstalledApps: vi.fn(() => Promise.resolve([])),
     exportTrackedAppUsageCsv: vi.fn(() => Promise.resolve(0)),
     importTrackedAppUsageCsv: vi.fn(() => Promise.resolve(0)),
 }));
@@ -27,6 +29,10 @@ vi.mock('../../src/modal_base', () => ({
     customPrompt: vi.fn(),
     customConfirm: vi.fn(() => Promise.resolve(true)),
     customAlert: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock('../../src/tracked_apps/app_picker', () => ({
+    pickInstalledApp: vi.fn(),
 }));
 
 const mockedApi = vi.mocked(api);
@@ -195,8 +201,18 @@ describe('TrackedAppsView', () => {
             return mounted;
         }
 
-        it('adds an auto-tracked app when a package ID is given on Android', async () => {
-            mockedModal.customPrompt.mockResolvedValueOnce('Takoboto').mockResolvedValueOnce(' jp.takoboto ');
+        const mockedPicker = vi.mocked(picker);
+        const installed = [
+            { packageName: 'com.ichi2.anki', label: 'AnkiDroid' },
+            { packageName: 'jp.takoboto', label: 'Takoboto' },
+        ];
+
+        it('adds an auto-tracked app picked from the installed apps on Android', async () => {
+            mockedApi.listInstalledApps.mockResolvedValue(installed);
+            mockedPicker.pickInstalledApp.mockResolvedValueOnce({
+                choice: { kind: 'package', packageName: 'jp.takoboto' },
+                displayName: 'Takoboto',
+            });
             const { container } = await mountWithAutoCollection(true);
 
             container.querySelector<HTMLButtonElement>('#tracked-apps-add')?.click();
@@ -209,22 +225,59 @@ describe('TrackedAppsView', () => {
                 manual_entry_enabled: true,
                 archived: false,
             });
+            expect(mockedModal.customPrompt).not.toHaveBeenCalled();
         });
 
-        it('adds a manual-only app when the package ID is left blank', async () => {
-            mockedModal.customPrompt.mockResolvedValueOnce('Paper books').mockResolvedValueOnce('');
+        it('leaves already-tracked packages out of the picker', async () => {
+            mockedApi.getTrackedApps.mockResolvedValue([
+                { ...sampleApps[0], android_package_name: 'com.ichi2.anki' },
+                sampleApps[1],
+            ]);
+            mockedApi.listInstalledApps.mockResolvedValue(installed);
+            mockedPicker.pickInstalledApp.mockResolvedValueOnce(null);
+            const { container } = await mountWithAutoCollection(true);
+
+            container.querySelector<HTMLButtonElement>('#tracked-apps-add')?.click();
+            await vi.waitFor(() => expect(mockedPicker.pickInstalledApp).toHaveBeenCalledTimes(1));
+
+            expect(mockedPicker.pickInstalledApp).toHaveBeenCalledWith(
+                expect.objectContaining({ apps: [installed[1]], askName: true }),
+            );
+            expect(mockedApi.addTrackedApp).not.toHaveBeenCalled();
+        });
+
+        it('adds a manual-only app when "None" is picked', async () => {
+            mockedPicker.pickInstalledApp.mockResolvedValueOnce({ choice: { kind: 'none' }, displayName: 'Paper books' });
             const { container } = await mountWithAutoCollection(true);
 
             container.querySelector<HTMLButtonElement>('#tracked-apps-add')?.click();
             await vi.waitFor(() => expect(mockedApi.addTrackedApp).toHaveBeenCalledTimes(1));
 
             expect(mockedApi.addTrackedApp).toHaveBeenCalledWith(
-                expect.objectContaining({ android_package_name: null, auto_tracking_enabled: false }),
+                expect.objectContaining({
+                    display_name: 'Paper books',
+                    android_package_name: null,
+                    auto_tracking_enabled: false,
+                }),
             );
         });
 
-        it('rejects a malformed package ID without adding the app', async () => {
-            mockedModal.customPrompt.mockResolvedValueOnce('Bad').mockResolvedValueOnce('not a package');
+        it('asks for a typed package ID when "Other" is picked', async () => {
+            mockedPicker.pickInstalledApp.mockResolvedValueOnce({ choice: { kind: 'other' }, displayName: 'Hidden app' });
+            mockedModal.customPrompt.mockResolvedValueOnce(' jp.hidden ');
+            const { container } = await mountWithAutoCollection(true);
+
+            container.querySelector<HTMLButtonElement>('#tracked-apps-add')?.click();
+            await vi.waitFor(() => expect(mockedApi.addTrackedApp).toHaveBeenCalledTimes(1));
+
+            expect(mockedApi.addTrackedApp).toHaveBeenCalledWith(
+                expect.objectContaining({ display_name: 'Hidden app', android_package_name: 'jp.hidden' }),
+            );
+        });
+
+        it('rejects a malformed typed package ID without adding the app', async () => {
+            mockedPicker.pickInstalledApp.mockResolvedValueOnce({ choice: { kind: 'other' }, displayName: 'Bad' });
+            mockedModal.customPrompt.mockResolvedValueOnce('not a package');
             const { container } = await mountWithAutoCollection(true);
 
             container.querySelector<HTMLButtonElement>('#tracked-apps-add')?.click();
@@ -232,6 +285,17 @@ describe('TrackedAppsView', () => {
                 expect(mockedModal.customAlert).toHaveBeenCalledWith('Invalid package ID', expect.any(String)),
             );
             expect(mockedApi.addTrackedApp).not.toHaveBeenCalled();
+        });
+
+        it('still offers the picker when the installed apps cannot be listed', async () => {
+            mockedApi.listInstalledApps.mockRejectedValueOnce(new Error('boom'));
+            mockedPicker.pickInstalledApp.mockResolvedValueOnce(null);
+            const { container } = await mountWithAutoCollection(true);
+
+            container.querySelector<HTMLButtonElement>('#tracked-apps-add')?.click();
+            await vi.waitFor(() =>
+                expect(mockedPicker.pickInstalledApp).toHaveBeenCalledWith(expect.objectContaining({ apps: [] })),
+            );
         });
 
         it('only asks for a name where automatic collection is unavailable', async () => {
@@ -248,13 +312,19 @@ describe('TrackedAppsView', () => {
             );
         });
 
-        it('links an existing manual app to a package via the Android ID action', async () => {
-            mockedModal.customPrompt.mockResolvedValueOnce('com.renshuu.app');
+        it('links an existing manual app to a package via the Android app action', async () => {
+            mockedApi.listInstalledApps.mockResolvedValue(installed);
+            mockedPicker.pickInstalledApp.mockResolvedValueOnce({
+                choice: { kind: 'package', packageName: 'com.renshuu.app' },
+            });
             const { container } = await mountWithAutoCollection(true);
 
             container.querySelector<HTMLButtonElement>('[data-action="package"][data-id="2"]')?.click();
             await vi.waitFor(() => expect(mockedApi.updateTrackedApp).toHaveBeenCalledTimes(1));
 
+            expect(mockedPicker.pickInstalledApp).toHaveBeenCalledWith(
+                expect.objectContaining({ selectedPackage: null, apps: installed }),
+            );
             expect(mockedApi.updateTrackedApp).toHaveBeenCalledWith({
                 ...sampleApps[1],
                 android_package_name: 'com.renshuu.app',
@@ -267,6 +337,7 @@ describe('TrackedAppsView', () => {
                 { ...sampleApps[0], android_package_name: 'com.ichi2.anki' },
                 sampleApps[1],
             ]);
+            mockedPicker.pickInstalledApp.mockResolvedValueOnce({ choice: { kind: 'other' } });
             mockedModal.customPrompt.mockResolvedValueOnce('com.ichi2.anki');
             const { container } = await mountWithAutoCollection(true);
 

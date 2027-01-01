@@ -68,6 +68,7 @@ export type {
   UsagePlatform,
   AppDailyTotal,
   UsageRefreshOutcome,
+  InstalledApp,
 } from './types';
 
 import type {
@@ -114,6 +115,7 @@ import type {
   UsageEntry,
   AppDailyTotal,
   UsageRefreshOutcome,
+  InstalledApp,
 } from './types';
 
 declare global {
@@ -237,6 +239,7 @@ export function getTrackedAppDailyTotals(date: string): Promise<AppDailyTotal[]>
 export function getTrackedAppTotalMinutes(date: string): Promise<number> { return getServices().getTrackedAppTotalMinutes(date); }
 export function refreshTrackedAppUsage(): Promise<UsageRefreshOutcome> { return getServices().refreshTrackedAppUsage(); }
 export function openUsageAccessSettings(): Promise<void> { return getServices().openUsageAccessSettings(); }
+export function listInstalledApps(): Promise<InstalledApp[]> { return getServices().listInstalledApps(); }
 export function exportTrackedAppUsageCsv(filePath = ''): Promise<number> { return getServices().exportTrackedAppUsageCsv(filePath); }
 export function importTrackedAppUsageCsv(filePath = ''): Promise<number> { return getServices().importTrackedAppUsageCsv(filePath); }
 

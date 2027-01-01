@@ -43,6 +43,7 @@ import type {
     UsageEntry,
     AppDailyTotal,
     UsageRefreshOutcome,
+    InstalledApp,
 } from '../types';
 
 export type {
@@ -93,6 +94,7 @@ export type {
     UsageEntry,
     AppDailyTotal,
     UsageRefreshOutcome,
+    InstalledApp,
 } from '../types';
 
 /**
@@ -203,6 +205,7 @@ export interface AppServices {
     getTrackedAppTotalMinutes(date: string): Promise<number>;
     refreshTrackedAppUsage(): Promise<UsageRefreshOutcome>;
     openUsageAccessSettings(): Promise<void>;
+    listInstalledApps(): Promise<InstalledApp[]>;
     exportTrackedAppUsageCsv(filePath: string): Promise<number>;
     importTrackedAppUsageCsv(filePath: string): Promise<number>;
 

@@ -52,6 +52,7 @@ import type {
     UsageEntry,
     AppDailyTotal,
     UsageRefreshOutcome,
+    InstalledApp,
 } from '../types';
 import { getBuildVersion } from '../app_version';
 import { getMockExternalJsonResponse } from './external_mocks';
@@ -449,6 +450,9 @@ export class WebServices implements AppServices {
     }
     openUsageAccessSettings(): Promise<void> {
         return Promise.resolve();
+    }
+    listInstalledApps(): Promise<InstalledApp[]> {
+        return Promise.resolve([]);
     }
     async exportTrackedAppUsageCsv(_filePath: string): Promise<number> {
         const res = await fetch(apiUrl('/export/usage'));

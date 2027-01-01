@@ -1450,6 +1450,25 @@ pub fn import_milestones_csv_from_reader<R: Read>(
 
 /// Export every usage entry as a human-readable CSV, apps named by display name.
 pub fn export_tracked_app_usage_csv(conn: &Connection, file_path: &str) -> Result<usize, String> {
+    let mut wtr = atomic_csv_writer(file_path)?;
+    let count = write_tracked_app_usage_rows(conn, &mut wtr)?;
+    persist_atomic_csv(wtr, file_path)?;
+    Ok(count)
+}
+
+/// The usage CSV as bytes, for destinations that can't take an atomic file
+/// write (an Android `content://` document from the save dialog).
+pub fn tracked_app_usage_csv_bytes(conn: &Connection) -> Result<(Vec<u8>, usize), String> {
+    let mut wtr = csv::Writer::from_writer(Vec::new());
+    let count = write_tracked_app_usage_rows(conn, &mut wtr)?;
+    let bytes = wtr.into_inner().map_err(|e| e.to_string())?;
+    Ok((bytes, count))
+}
+
+fn write_tracked_app_usage_rows<W: std::io::Write>(
+    conn: &Connection,
+    wtr: &mut csv::Writer<W>,
+) -> Result<usize, String> {
     let mut stmt = conn
         .prepare(
             "SELECT a.display_name, u.date, u.minutes, u.source, u.platform,
@@ -1474,7 +1493,6 @@ pub fn export_tracked_app_usage_csv(conn: &Connection, file_path: &str) -> Resul
         .map_err(|e| e.to_string())?;
 
     let mut count = 0;
-    let mut wtr = atomic_csv_writer(file_path)?;
     for row in rows {
         wtr.serialize(row.map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
@@ -1484,7 +1502,6 @@ pub fn export_tracked_app_usage_csv(conn: &Connection, file_path: &str) -> Resul
         wtr.write_record(UsageCsvRow::HEADERS)
             .map_err(|e| e.to_string())?;
     }
-    persist_atomic_csv(wtr, file_path)?;
     Ok(count)
 }
 
@@ -3843,6 +3860,12 @@ mod tests {
             tracked_app_time::get_tracked_app_total_minutes(&fresh, "2026-10-11").unwrap(),
             120
         );
+
+        // The in-memory export (used for Android content:// destinations)
+        // produces exactly the same file.
+        let (bytes, count) = tracked_app_usage_csv_bytes(&conn).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(bytes, std::fs::read(&path).unwrap());
 
         drop(conn);
         drop(fresh);

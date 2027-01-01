@@ -59,6 +59,32 @@ pub fn write_output_bytes_atomic(path: &str, bytes: &[u8]) -> Result<(), String>
     Ok(())
 }
 
+/// Whether `path` is a document URI (e.g. Android's `content://` from the save
+/// dialog) rather than a filesystem path. A URI has no parent directory to
+/// stage a temp file in, so it can only be written through the fs plugin.
+pub fn is_document_uri(path: &str) -> bool {
+    matches!(FilePath::from_str(path), Ok(FilePath::Url(url)) if url.scheme() != "file")
+}
+
+/// Write `bytes` to a save-dialog destination. Filesystem paths keep the
+/// atomic temp-file-and-rename write; document URIs are written in place
+/// through the fs plugin, since they can't be staged beside.
+pub fn write_output_bytes(app_handle: &AppHandle, path: &str, bytes: &[u8]) -> Result<(), String> {
+    if !is_document_uri(path) {
+        return write_output_bytes_atomic(path, bytes);
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    let mut file = app_handle
+        .fs()
+        .open(FilePath::from_str(path).unwrap(), options)
+        .map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    // Best effort: some providers hand back a pipe, which can't be fsynced.
+    let _ = file.sync_all();
+    Ok(())
+}
+
 pub fn input_file_name(app_handle: &AppHandle, path: &str) -> Option<String> {
     app_handle.path().file_name(path)
 }
@@ -77,5 +103,21 @@ pub fn infer_image_extension(app_handle: &AppHandle, path: &str, bytes: &[u8]) -
         Ok(ImageFormat::WebP) => "webp".to_string(),
         _ => infer_extension_from_name(input_file_name(app_handle, path).as_deref())
             .unwrap_or_else(|| "png".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod document_uri_tests {
+    use super::is_document_uri;
+
+    #[test]
+    fn distinguishes_document_uris_from_filesystem_paths() {
+        assert!(is_document_uri(
+            "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fusage.csv"
+        ));
+        assert!(!is_document_uri("C:\\Users\\me\\usage.csv"));
+        assert!(!is_document_uri("/storage/emulated/0/Download/usage.csv"));
+        assert!(!is_document_uri("usage.csv"));
+        assert!(!is_document_uri("file:///tmp/usage.csv"));
     }
 }

@@ -20,6 +20,7 @@ pub mod sync_snapshot;
 pub mod sync_state;
 pub mod timeline_data;
 pub mod tracked_app_time;
+pub mod usage_collection;
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -209,7 +210,7 @@ struct UsageRefreshOutcome {
     available: bool,
     /// Whether the OS "Usage access" permission is currently granted.
     permission_granted: bool,
-    /// How many per-app/day rows were written or refreshed this run.
+    /// How many per-app/day rows changed this run (unchanged totals don't count).
     updated_entries: usize,
 }
 
@@ -225,19 +226,10 @@ struct UsageStatsQueryRequest {
 #[cfg(target_os = "android")]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UsageStatsDay {
-    package_name: String,
-    date: String,
-    minutes: i64,
-}
-
-#[cfg(target_os = "android")]
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct UsageStatsQueryResponse {
     permission_granted: bool,
     #[serde(default)]
-    usages: Vec<UsageStatsDay>,
+    usages: Vec<usage_collection::CollectedUsage>,
 }
 
 fn with_conn<T, F>(state: &State<DbState>, operation: F) -> Result<T, String>
@@ -996,6 +988,28 @@ async fn refresh_tracked_app_usage(
     refresh_tracked_app_usage_impl(&app_handle, &state).await
 }
 
+/// An app installed on the device that the user can choose to track.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledApp {
+    pub package_name: String,
+    pub label: String,
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[derive(Debug, Deserialize)]
+struct InstalledAppsResponse {
+    #[serde(default)]
+    apps: Vec<InstalledApp>,
+}
+
+/// Launchable apps on this device, sorted by label, for the "Add app" picker.
+/// Empty off Android, where there is nothing to pick from.
+#[tauri::command]
+async fn list_installed_apps(app_handle: tauri::AppHandle) -> Result<Vec<InstalledApp>, String> {
+    list_installed_apps_impl(&app_handle).await
+}
+
 /// Open the OS "Usage access" settings screen so the user can grant or restore
 /// the permission (spec §3.8). Noop off Android.
 #[tauri::command]
@@ -1026,7 +1040,10 @@ async fn refresh_tracked_app_usage_impl(
         .as_ref()
         .ok_or_else(|| "Usage access is unavailable on this Android build.".to_string())?;
 
-    let (start_date, end_date) = usage_backfill_range(USAGE_BACKFILL_DAYS);
+    let (start_date, end_date) = usage_collection::backfill_range(
+        chrono::Local::now().date_naive(),
+        usage_collection::USAGE_BACKFILL_DAYS,
+    );
     let response: UsageStatsQueryResponse = plugin
         .run_mobile_plugin(
             "queryUsage",
@@ -1046,24 +1063,15 @@ async fn refresh_tracked_app_usage_impl(
         });
     }
 
-    let uid_by_package: std::collections::HashMap<String, String> = packages
-        .into_iter()
-        .map(|(uid, pkg)| (pkg, uid))
-        .collect();
-
-    let updated_entries = run_dirty_command(app_handle, state, |conn| {
-        let mut count = 0usize;
-        for day in &response.usages {
-            if let Some(app_uid) = uid_by_package.get(&day.package_name) {
-                tracked_app_time::upsert_auto_usage_entry(
-                    conn, app_uid, &day.date, day.minutes, &device_id,
-                )
-                .map_err(|e| e.to_string())?;
-                count += 1;
-            }
-        }
-        Ok(count)
-    })?;
+    // Unlike run_dirty_command, sync is marked dirty only when a total actually
+    // changed — still while holding the connection mutex, so a concurrent sync
+    // finalization can't overwrite the marker.
+    let updated_entries = {
+        let mut conn = state.conn.lock().map_err(|error| error.to_string())?;
+        usage_collection::ingest_collected_usage(&mut conn, &response.usages, &device_id, || {
+            mark_sync_dirty(app_handle)
+        })?
+    };
 
     Ok(UsageRefreshOutcome {
         available: true,
@@ -1087,18 +1095,6 @@ async fn refresh_tracked_app_usage_impl(
 }
 
 #[cfg(target_os = "android")]
-/// Number of days (including today) the collector backfills on each run. The
-/// retained `UsageStatsManager` history comfortably covers roughly a week.
-const USAGE_BACKFILL_DAYS: i64 = 8;
-
-#[cfg(target_os = "android")]
-fn usage_backfill_range(days: i64) -> (String, String) {
-    let today = chrono::Local::now().date_naive();
-    let start = today - chrono::Duration::days((days - 1).max(0));
-    (start.format("%Y-%m-%d").to_string(), today.format("%Y-%m-%d").to_string())
-}
-
-#[cfg(target_os = "android")]
 async fn open_usage_access_settings_impl(app_handle: &tauri::AppHandle) -> Result<(), String> {
     let usage_state = app_handle.state::<UsageStatsMobileState>();
     let plugin = usage_state
@@ -1108,6 +1104,23 @@ async fn open_usage_access_settings_impl(app_handle: &tauri::AppHandle) -> Resul
     plugin
         .run_mobile_plugin::<()>("openUsageAccessSettings", ())
         .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+async fn list_installed_apps_impl(app_handle: &tauri::AppHandle) -> Result<Vec<InstalledApp>, String> {
+    let usage_state = app_handle.state::<UsageStatsMobileState>();
+    let Some(plugin) = usage_state.0.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let response: InstalledAppsResponse = plugin
+        .run_mobile_plugin("listInstalledApps", ())
+        .map_err(|e| e.to_string())?;
+    Ok(response.apps)
+}
+
+#[cfg(not(target_os = "android"))]
+async fn list_installed_apps_impl(_app_handle: &tauri::AppHandle) -> Result<Vec<InstalledApp>, String> {
+    Ok(Vec::new())
 }
 
 #[cfg(not(target_os = "android"))]
@@ -1294,9 +1307,18 @@ fn import_milestones_csv(
 
 #[tauri::command]
 fn export_tracked_app_usage_csv(
+    app_handle: tauri::AppHandle,
     state: State<DbState>,
     file_path: String,
 ) -> Result<usize, String> {
+    if app_file_io::is_document_uri(&file_path) {
+        // Android's save dialog returns a content:// document, which has no
+        // directory to stage the usual atomic temp file in.
+        let (bytes, count) =
+            with_conn(&state, |conn| csv_import::tracked_app_usage_csv_bytes(conn))?;
+        app_file_io::write_output_bytes(&app_handle, &file_path, &bytes)?;
+        return Ok(count);
+    }
     with_conn(&state, |conn| {
         csv_import::export_tracked_app_usage_csv(conn, &file_path)
     })
@@ -2278,6 +2300,7 @@ pub fn run() {
             get_tracked_app_total_minutes,
             refresh_tracked_app_usage,
             open_usage_access_settings,
+            list_installed_apps,
             export_tracked_app_usage_csv,
             import_tracked_app_usage_csv,
             backup::export_full_backup,

@@ -105,6 +105,7 @@ function createServices(): TestServices {
         getTrackedAppTotalMinutes: vi.fn(),
         refreshTrackedAppUsage: vi.fn(),
         openUsageAccessSettings: vi.fn(),
+        listInstalledApps: vi.fn(),
         exportTrackedAppUsageCsv: vi.fn(),
         importTrackedAppUsageCsv: vi.fn(),
         saveReportCardImage: vi.fn(),

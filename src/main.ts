@@ -3,6 +3,7 @@ import { MediaView } from './media/MediaView';
 import { ProfileView } from './profile/ProfileView';
 import { TimelineView } from './timeline/TimelineView';
 import { TrackedAppsView } from './tracked_apps/TrackedAppsView';
+import { UsagePoller } from './tracked_apps/UsagePoller';
 import {
     initializeUserDb,
     getUsername,
@@ -186,6 +187,8 @@ export class App {
     private readonly mobileSyncDotEl: HTMLElement | null;
     private readonly navLinks: NodeListOf<HTMLElement>;
     private syncChromeRefresh: Promise<void> | null = null;
+    // Tracked App Time (soft-fork feature): keeps Android app usage current.
+    private readonly usagePoller = new UsagePoller({ onCollected: () => this.handleUsageCollected() });
 
     constructor(updateManager: UpdateManager = new UpdateManager()) {
         this.appRoot = document.getElementById('app')!;
@@ -294,12 +297,20 @@ export class App {
         // Keep the local library usable while the sync status is loading.
         this.refreshSyncChrome();
         this.setBootState(APP_BOOT_STATES.READY);
+        this.usagePoller.start();
 
         try {
             await this.updateManager.initialize({ isFreshInstall });
         } catch (e) {
             Logger.warn('[kechimochi] Failed to initialize update manager:', e);
         }
+    }
+
+    /** A usage poll changed tracked-app totals: refresh whatever shows them. */
+    private handleUsageCollected() {
+        if (this.currentView === VIEW_NAMES.DASHBOARD) this.dashboard.refreshCombinedToday();
+        else if (this.currentView === VIEW_NAMES.APPS) this.appsView.reloadDisplay();
+        globalThis.dispatchEvent(new CustomEvent(EVENTS.LOCAL_DATA_CHANGED, { detail: {} }));
     }
 
     private setBootState(state: AppBootState) {

@@ -2182,6 +2182,7 @@ dependencies = [
  "flate2",
  "futures",
  "image",
+ "jni",
  "keyring",
  "oauth2",
  "rayon",

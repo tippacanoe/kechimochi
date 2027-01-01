@@ -284,3 +284,105 @@
         display: none;
     }
 }
+
+/* Installed-app picker dialog */
+.app-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1.25rem;
+}
+
+.app-picker h3,
+.app-picker p {
+    margin: 0;
+}
+
+.app-picker input[type='search'],
+.app-picker input[type='text'] {
+    width: 100%;
+}
+
+.app-picker-list {
+    height: 38vh;
+    min-height: 130px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+}
+
+.app-picker-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 6px 12px;
+    cursor: pointer;
+}
+
+.app-picker-row[hidden] {
+    display: none;
+}
+
+.app-picker-list .app-picker-row + .app-picker-row {
+    border-top: 1px solid var(--border-color);
+}
+
+.app-picker-row:has(input:checked) {
+    background: var(--bg-card-hover);
+}
+
+.app-picker-row input {
+    flex: none;
+    margin: 0;
+    accent-color: var(--accent-green);
+}
+
+.app-picker-row input:focus-visible {
+    outline: 2px solid var(--accent-green);
+    outline-offset: 2px;
+}
+
+.app-picker-row-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    color: var(--text-primary);
+}
+
+.app-picker-row-title,
+.app-picker-row-detail {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.app-picker-row-detail,
+.app-picker-name,
+.app-picker-hint,
+.app-picker-empty {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.app-picker-empty {
+    padding: 24px 12px;
+    text-align: center;
+}
+
+.app-picker-name {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.app-picker-hint {
+    overflow-wrap: anywhere;
+}
+
+.app-picker-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 1rem;
+}

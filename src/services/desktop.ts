@@ -54,6 +54,7 @@ import type {
     UsageEntry,
     AppDailyTotal,
     UsageRefreshOutcome,
+    InstalledApp,
 } from '../types';
 import { getBuildVersion } from '../app_version';
 import { getMockExternalJsonResponse } from './external_mocks';
@@ -322,6 +323,9 @@ export class DesktopServices implements AppServices {
     }
     openUsageAccessSettings(): Promise<void> {
         return invoke('open_usage_access_settings');
+    }
+    listInstalledApps(): Promise<InstalledApp[]> {
+        return invoke('list_installed_apps');
     }
     exportTrackedAppUsageCsv(filePath: string): Promise<number> {
         if (filePath && filePath.trim().length > 0) {

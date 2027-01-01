@@ -1982,6 +1982,35 @@ pub fn init_db(app_dir: std::path::PathBuf, fallback_username: Option<&str>) -> 
     init_db_internal(app_dir, fallback_username, true)
 }
 
+/// Open an existing database bundle for a short-lived secondary writer (the
+/// Android background usage worker). Unlike [`init_db`] this never creates
+/// files, recovers backups or migrates: a missing bundle or any schema other
+/// than [`CURRENT_SCHEMA_VERSION`] is refused, leaving those to the app itself.
+pub fn open_current_bundle(app_dir: &std::path::Path) -> Result<Connection> {
+    let user_db_path = app_dir.join("kechimochi_user.db");
+    let shared_db_path = app_dir.join("kechimochi_shared_media.db");
+    if !user_db_path.exists() || !shared_db_path.exists() {
+        return Err(migration_error("Database bundle does not exist yet"));
+    }
+    // No SQLITE_OPEN_CREATE: never create a database as a side effect.
+    let conn = Connection::open_with_flags(
+        &user_db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.execute(
+        "ATTACH DATABASE ?1 AS shared",
+        rusqlite::params![shared_db_path.to_string_lossy()],
+    )?;
+    let version = get_bundle_schema_version(&conn)?;
+    if version != CURRENT_SCHEMA_VERSION {
+        return Err(migration_error(format!(
+            "Database schema version {version} is not the current version ({CURRENT_SCHEMA_VERSION})"
+        )));
+    }
+    apply_pragmas(&conn)?;
+    Ok(conn)
+}
+
 pub(crate) fn init_db_without_backup_recovery(
     app_dir: std::path::PathBuf,
     fallback_username: Option<&str>,

@@ -131,6 +131,11 @@ export class Dashboard extends Component<DashboardState> {
         });
     }
 
+    /** Reload only the Tracked App Time "Japanese time today" card (soft fork). */
+    refreshCombinedToday(): void {
+        this.combinedTodayCard?.refresh();
+    }
+
     /**
      * Refreshes one coherent, bounded snapshot. A newer refresh always wins;
      * responses from a database/profile that was active earlier are ignored.

@@ -482,6 +482,12 @@ export interface AppDailyTotal {
 
 // Result of an Android automatic-collection run. The Rust struct uses camelCase
 // serialization, so these fields are camelCase (unlike the data structs above).
+/** An app installed on the device (Android), offered by the "Add app" picker. */
+export interface InstalledApp {
+    packageName: string;
+    label: string;
+}
+
 export interface UsageRefreshOutcome {
     available: boolean;
     permissionGranted: boolean;

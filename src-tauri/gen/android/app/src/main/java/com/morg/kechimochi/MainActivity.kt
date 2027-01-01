@@ -49,6 +49,14 @@ class MainActivity : TauriActivity() {
         } catch (e: Exception) {
             Log.e(TAG, "Error in applySystemBarsVisibility", e)
         }
+
+        // Tracked App Time (soft-fork feature): keep app usage collected in the
+        // background while the app is closed.
+        try {
+            UsageCollectionWorker.schedule(applicationContext)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to schedule background usage collection", e)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -685,13 +685,16 @@ fn auto_usage_uid(tracked_app_uid: &str, date: &str, device_id: &str) -> Result<
 /// day, as measured by `device_id`. Idempotent per (app, day, device): a later
 /// collection run updates the raw `minutes` in place and never stacks duplicate
 /// rows, while any user `manual_adjustment_minutes` on that row is preserved.
+///
+/// Returns whether a row was written. Re-collecting an unchanged total is a
+/// no-op, so frequent polling doesn't churn `updated_at` or mark sync dirty.
 pub fn upsert_auto_usage_entry(
     conn: &Connection,
     tracked_app_uid: &str,
     date: &str,
     minutes: i64,
     device_id: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let app_uid = tracked_app_uid.trim();
     if app_uid.is_empty() {
         return Err(err("Usage entry requires a tracked app"));
@@ -713,17 +716,18 @@ pub fn upsert_auto_usage_entry(
     }
     let uid = auto_usage_uid(app_uid, date.trim(), device)?;
     let now = now_rfc3339();
-    conn.execute(
+    let written = conn.execute(
         "INSERT INTO main.usage_entries
              (uid, tracked_app_uid, date, minutes, source, platform,
               manual_adjustment_minutes, created_at, updated_at, device_id)
          VALUES (?1, ?2, ?3, ?4, 'android_auto', 'android', NULL, ?5, ?5, ?6)
          ON CONFLICT(uid) DO UPDATE SET
              minutes = excluded.minutes,
-             updated_at = excluded.updated_at",
+             updated_at = excluded.updated_at
+         WHERE usage_entries.minutes <> excluded.minutes",
         params![uid, app_uid, date.trim(), minutes, now, device],
     )?;
-    Ok(())
+    Ok(written > 0)
 }
 
 /// Resolve a tracked app by its exact (trimmed) display name for CSV import.
@@ -1008,12 +1012,18 @@ mod tests {
         let app_uid = uid_of(&conn, app_id);
 
         // First collection run from this device.
-        upsert_auto_usage_entry(&conn, &app_uid, "2026-10-11", 40, "dev-A").unwrap();
+        assert!(upsert_auto_usage_entry(&conn, &app_uid, "2026-10-11", 40, "dev-A").unwrap());
         assert_eq!(get_tracked_app_total_minutes(&conn, "2026-10-11").unwrap(), 40);
         assert_eq!(get_usage_entries_for_day(&conn, &app_uid, "2026-10-11").unwrap().len(), 1);
 
+        // Re-collecting the same total writes nothing.
+        let before = get_usage_entries_for_day(&conn, &app_uid, "2026-10-11").unwrap();
+        assert!(!upsert_auto_usage_entry(&conn, &app_uid, "2026-10-11", 40, "dev-A").unwrap());
+        let unchanged = get_usage_entries_for_day(&conn, &app_uid, "2026-10-11").unwrap();
+        assert_eq!(unchanged[0].updated_at, before[0].updated_at);
+
         // A later run the same day replaces the row rather than stacking.
-        upsert_auto_usage_entry(&conn, &app_uid, "2026-10-11", 55, "dev-A").unwrap();
+        assert!(upsert_auto_usage_entry(&conn, &app_uid, "2026-10-11", 55, "dev-A").unwrap());
         let entries = get_usage_entries_for_day(&conn, &app_uid, "2026-10-11").unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].minutes, 55);
